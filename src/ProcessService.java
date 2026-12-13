@@ -64,7 +64,7 @@ public class ProcessService extends Service {
             cmd.addAll(Arrays.asList("-vn", "-ar", "44100", made.getPath()));
 
             update("Processing on your phone…");
-            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            java.lang.Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             String line, error = "";
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 while ((line = r.readLine()) != null) {
