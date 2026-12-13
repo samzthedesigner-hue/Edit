@@ -1,0 +1,9 @@
+name = "audio-pinger"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["*/10 5-21 * * *"]
+
+[vars]
+RENDER_URL = "https://edit-41am.onrender.com"
