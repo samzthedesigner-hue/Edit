@@ -14,6 +14,7 @@ jobs:
           path: jniLibs
           key: ffmpeg-7.1.1-v1
 
+      # Keeps the same signing key, so new builds install over old ones
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
@@ -48,11 +49,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Download noise model
+        run: |
+          mkdir -p assets
+          curl -fL -o assets/cb.rnnn https://raw.githubusercontent.com/richardpl/arnndn-models/master/cb.rnnn
       - run: gradle assembleRelease
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v2.0.${{ github.run_number }} build/outputs/apk/release/*.apk \
-            --title "Audio Lab 2.0.${{ github.run_number }}" \
-            --notes "For 64-bit Android 7+. Uses FFmpeg (ffmpeg.org) and LAME (lame.sourceforge.io), LGPL."
+          gh release create v2.2.${{ github.run_number }} build/outputs/apk/release/*.apk \
+            --title "Audio Lab 2.2.${{ github.run_number }}" \
+            --notes "For 64-bit Android 7+. Uses FFmpeg and LAME (LGPL), and an RNNoise model."

@@ -1,6 +1,9 @@
 package com.aegis.audiolab;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.media.MediaRecorder;
+import android.os.ParcelFileDescriptor;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -22,11 +25,13 @@ public class MainActivity extends Activity {
     static final int BG = Color.parseColor("#0A1633"), CARD = Color.parseColor("#15275A"),
             ACCENT = Color.parseColor("#3B82F6"), MUTED = Color.parseColor("#9FB3D9");
     static final String[] NAMES = {"🎬  Extract / Convert", "✂️  Trim", "🔗  Merge",
-            "🔇  Remove Noise", "🎚️  Edit & Effects"};
-    static final String[] PATHS = {"convert", "trim", "merge", "denoise", "edit"};
+            "🔇  Remove Noise", "🎚️  Edit & Effects", "🤫  Cut Silences",
+            "✨  Enhance Voice", "🗜️  Compress", "🗑️  Cut Out Part", "🎼  Pitch & Tone"};
+    static final String[] PATHS = {"convert", "trim", "merge", "denoise", "edit",
+            "silence", "enhance", "compress", "cut", "tone"};
 
     final ArrayList<Uri> files = new ArrayList<>();
-    final TextView[] tools = new TextView[5];
+    final TextView[] tools = new TextView[10];
     final Handler handler = new Handler();
     int tool = 0;
     boolean busy = false;
@@ -37,11 +42,17 @@ public class MainActivity extends Activity {
     RadioButton wav;
     EditText start, end, volume, speed, fade;
     CheckBox normalize;
-    SeekBar strength;
+    SeekBar strength, size, pitch, bass, treble;
+    TextView record, play, share;
+    MediaRecorder recorder;
+    Uri recording;
 
     final Runnable poll = new Runnable() {
         public void run() {
             if (busy != ProcessService.running) setBusy(ProcessService.running);
+            int ready = ProcessService.lastOutput == null ? View.GONE : View.VISIBLE;
+            play.setVisibility(ready);
+            share.setVisibility(ready);
             if (!lastStatus.equals(ProcessService.status)) {
                 lastStatus = ProcessService.status;
                 status.setText(lastStatus);
@@ -62,11 +73,11 @@ public class MainActivity extends Activity {
         root.setPadding(dp(18), dp(18), dp(18), dp(30));
         scroll.addView(root);
 
-        root.addView(text("AudioLab", 30, Color.WHITE));
+        root.addView(text("Audio Lab", 30, Color.WHITE));
         root.addView(text("Edit, clean and extract audio, offline", 14, MUTED));
 
         LinearLayout row = null;
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < NAMES.length; i++) {
             final int n = i;
             if (i % 2 == 0) {
                 row = new LinearLayout(this);
@@ -76,9 +87,13 @@ public class MainActivity extends Activity {
             tools[i] = button(NAMES[i], CARD);
             tools[i].setOnClickListener(v -> select(n));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(72), 1);
-            p.setMargins(i % 2 == 0 ? 0 : dp(5), 0, i % 2 == 0 && i < 4 ? dp(5) : 0, 0);
+            p.setMargins(i % 2 == 0 ? 0 : dp(5), 0, i % 2 == 0 ? dp(5) : 0, 0);
             row.addView(tools[i], p);
         }
+
+        TextView mix = button("🎶  Add Background Song", CARD);
+        mix.setOnClickListener(v -> startActivity(new Intent(this, MixActivity.class)));
+        add(root, mix, 10);
 
         LinearLayout panel = column();
         panel.setBackground(round(CARD));
@@ -118,6 +133,16 @@ public class MainActivity extends Activity {
         status.setGravity(Gravity.CENTER);
         add(root, status, 8);
 
+        record = button("🔴  Record voice", CARD);
+        record.setOnClickListener(v -> toggleRecord());
+        add(root, record, 14);
+        play = button("▶  Play last result", CARD);
+        play.setOnClickListener(v -> openResult(Intent.ACTION_VIEW));
+        add(root, play, 10);
+        share = button("↗  Share last result", CARD);
+        share.setOnClickListener(v -> openResult(Intent.ACTION_SEND));
+        add(root, share, 10);
+
         setContentView(scroll);
         select(0);
         askPermissions();
@@ -127,9 +152,11 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33)
             requestPermissions(new String[]{"android.permission.READ_MEDIA_AUDIO",
                     "android.permission.READ_MEDIA_VIDEO",
-                    "android.permission.POST_NOTIFICATIONS"}, 3);
+                    "android.permission.POST_NOTIFICATIONS",
+                    "android.permission.RECORD_AUDIO"}, 3);
         else
-            requestPermissions(new String[]{"android.permission.READ_EXTERNAL_STORAGE"}, 3);
+            requestPermissions(new String[]{"android.permission.READ_EXTERNAL_STORAGE",
+                    "android.permission.RECORD_AUDIO"}, 3);
     }
 
     @Override
@@ -148,17 +175,17 @@ public class MainActivity extends Activity {
         if (busy || ProcessService.running) return;
         tool = n;
         files.clear();
-        for (int i = 0; i < 5; i++) tools[i].setBackground(round(i == n ? ACCENT : CARD));
+        for (int i = 0; i < NAMES.length; i++) tools[i].setBackground(round(i == n ? ACCENT : CARD));
         showFiles();
         options.removeAllViews();
-        if (n == 1) {
+        if (n == 1 || n == 8) {
             start = field("Start (seconds or mm:ss)", "0");
             end = field("End (seconds or mm:ss)", "");
         } else if (n == 3) {
             options.addView(text("Noise reduction strength", 14, Color.WHITE));
             strength = new SeekBar(this);
             strength.setMax(39);
-            strength.setProgress(11);
+            strength.setProgress(31);
             add(options, strength, 6);
         } else if (n == 4) {
             volume = field("Volume (0 to 5)", "1.0");
@@ -167,6 +194,12 @@ public class MainActivity extends Activity {
             normalize = new CheckBox(this);
             normalize.setText("Normalize loudness");
             options.addView(normalize);
+        } else if (n == 7) {
+            size = bar("File size: smaller ← → better (MP3 only)", 4, 2);
+        } else if (n == 9) {
+            pitch = bar("Pitch (lower ← → higher)", 24, 12);
+            bass = bar("Bass", 20, 10);
+            treble = bar("Treble", 20, 10);
         }
     }
 
@@ -182,6 +215,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         if (result != RESULT_OK || data == null) return;
+        if (code == 4) {
+            startRecording(data.getData());
+            return;
+        }
         if (code == 2) {
             process(data.getData());
             return;
@@ -192,6 +229,93 @@ public class MainActivity extends Activity {
         else if (files.size() < 5) files.add(u);
         else status.setText("Maximum is 5 files");
         showFiles();
+    }
+
+    void toggleRecord() {
+        if (recorder != null) {
+            stopRecording();
+        } else if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) {
+            askPermissions();
+        } else if (!busy) {
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("audio/mp4");
+            i.putExtra(Intent.EXTRA_TITLE, "recording_" + System.currentTimeMillis() + ".m4a");
+            startActivityForResult(i, 4);
+        }
+    }
+
+    void startRecording(Uri u) {
+        try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(u, "w")) {
+            recorder = new MediaRecorder();
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioSamplingRate(44100);
+            recorder.setAudioEncodingBitRate(128000);
+            recorder.setOutputFile(fd.getFileDescriptor());
+            recorder.prepare();
+            recorder.start();
+            recording = u;
+            record.setText("⏹  Stop recording");
+            status.setText("Recording… keep the app open");
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Exception e) {
+            if (recorder != null) recorder.release();
+            recorder = null;
+            status.setText("❌ Can't record");
+        }
+    }
+
+    void stopRecording() {
+        try {
+            recorder.stop();
+            if (tool != 2) files.clear();
+            if (files.size() < 5) files.add(recording);
+            ProcessService.lastOutput = recording;
+            status.setText("Recording saved and attached ✓");
+        } catch (RuntimeException e) {
+            status.setText("Recording too short");
+        }
+        recorder.release();
+        recorder = null;
+        record.setText("🔴  Record voice");
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        showFiles();
+    }
+
+    @Override
+    protected void onStop() {
+        if (recorder != null) stopRecording();
+        super.onStop();
+    }
+
+    void openResult(String action) {
+        Uri u = ProcessService.lastOutput;
+        if (u == null) return;
+        String type = getContentResolver().getType(u);
+        if (type == null) type = "audio/*";
+        Intent i = new Intent(action);
+        if (action.equals(Intent.ACTION_SEND)) {
+            i.setType(type);
+            i.putExtra(Intent.EXTRA_STREAM, u);
+            i.setClipData(ClipData.newRawUri("", u));
+        } else i.setDataAndType(u, type);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(i, "Open with"));
+        } catch (Exception e) {
+            status.setText("No app can open this");
+        }
+    }
+
+    SeekBar bar(String label, int max, int value) {
+        add(options, text(label, 13, MUTED), 8);
+        SeekBar b = new SeekBar(this);
+        b.setMax(max);
+        b.setProgress(value);
+        add(options, b, 4);
+        return b;
     }
 
     void showFiles() {
@@ -239,7 +363,7 @@ public class MainActivity extends Activity {
             status.setText("Choose your file(s) first");
             return;
         }
-        if (tool == 1 && end.getText().toString().trim().isEmpty()) {
+        if ((tool == 1 || tool == 8) && end.getText().toString().trim().isEmpty()) {
             status.setText("Enter an end time");
             return;
         }
@@ -255,9 +379,15 @@ public class MainActivity extends Activity {
         HashMap<String, String> form = new HashMap<>();
         form.put("format", wav.isChecked() ? "wav" : "mp3");
         try {
-            if (tool == 1) {
+            if (tool == 1 || tool == 8) {
                 form.put("start", seconds(start));
                 form.put("end", seconds(end));
+            } else if (tool == 7) {
+                form.put("kbps", new String[]{"32", "48", "64", "96", "128"}[size.getProgress()]);
+            } else if (tool == 9) {
+                form.put("pitch", String.valueOf(pitch.getProgress() - 12));
+                form.put("bass", String.valueOf(bass.getProgress() - 10));
+                form.put("treble", String.valueOf(treble.getProgress() - 10));
             } else if (tool == 3) {
                 form.put("strength", String.valueOf(strength.getProgress() + 1));
             } else if (tool == 4) {

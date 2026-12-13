@@ -12,6 +12,7 @@ import java.util.*;
 public class ProcessService extends Service {
     static volatile boolean running;
     static volatile String status = "";
+    static volatile Uri lastOutput;
 
     @Override
     public IBinder onBind(Intent i) {
@@ -56,8 +57,18 @@ public class ProcessService extends Service {
                      OutputStream out = new FileOutputStream(f)) {
                     copy(in, out);
                 }
+                if (path.equals("mix") && k == 1)
+                    Collections.addAll(cmd, "-stream_loop", "-1");
                 cmd.add("-i");
                 cmd.add(f.getPath());
+            }
+            if (path.equals("denoise")) {
+                File model = new File(dir, "cb.rnnn");
+                try (InputStream in = getAssets().open("cb.rnnn");
+                     OutputStream out = new FileOutputStream(model)) {
+                    copy(in, out);
+                }
+                form.put("model", model.getPath());
             }
             options(cmd, path, form, input.size());
             File made = new File(dir, "out." + form.get("format"));
@@ -80,6 +91,7 @@ public class ProcessService extends Service {
                  OutputStream out = getContentResolver().openOutputStream(output)) {
                 copy(in, out);
             }
+            lastOutput = output;
             result = "✅ Saved successfully";
         } catch (Exception e) {
             try {
@@ -100,7 +112,17 @@ public class ProcessService extends Service {
     }
 
     void options(List<String> cmd, String path, Map<String, String> form, int count) {
-        if (path.equals("trim")) {
+        if (path.equals("mix")) {
+            long from = Long.parseLong(form.get("from")), to = Long.parseLong(form.get("to"));
+            double len = (to - from) / 1000.0;
+            String same = ",aformat=sample_rates=44100:channel_layouts=stereo";
+            Collections.addAll(cmd, "-filter_complex",
+                    "[0:a]volume=" + form.get("voiceVol") + same + "[v];[1:a]volume="
+                    + form.get("songVol") + ",atrim=duration=" + len + ",afade=t=out:st="
+                    + Math.max(0, len - 2) + ":d=2" + same + ",adelay=" + from + ":all=1[m];"
+                    + "[v][m]amix=inputs=2:duration=longest:normalize=0[out]",
+                    "-map", "[out]");
+        } else if (path.equals("trim")) {
             Collections.addAll(cmd, "-ss", form.get("start"), "-to", form.get("end"));
         } else if (path.equals("merge")) {
             StringBuilder g = new StringBuilder(), names = new StringBuilder();
@@ -111,8 +133,26 @@ public class ProcessService extends Service {
             g.append(names).append("concat=n=" + count + ":v=0:a=1[out]");
             Collections.addAll(cmd, "-filter_complex", g.toString(), "-map", "[out]");
         } else if (path.equals("denoise")) {
-            Collections.addAll(cmd, "-af",
-                    "highpass=f=80,afftdn=nr=" + form.get("strength") + ":nf=-35");
+            int n = Integer.parseInt(form.get("strength"));
+            Collections.addAll(cmd, "-af", "highpass=f=80,arnndn=m=" + form.get("model")
+                    + ":mix=" + (n / 40.0) + ",afftdn=nr=" + n + ":nf=-25:tn=1");
+        } else if (path.equals("silence")) {
+            Collections.addAll(cmd, "-af", "silenceremove=start_periods=1:start_threshold=-40dB"
+                    + ":stop_periods=-1:stop_duration=0.6:stop_threshold=-40dB");
+        } else if (path.equals("enhance")) {
+            Collections.addAll(cmd, "-af", "highpass=f=80,equalizer=f=3000:t=q:w=1:g=4,"
+                    + "acompressor=threshold=-18dB:ratio=3:attack=10:release=200,"
+                    + "loudnorm=I=-16:TP=-1.5");
+        } else if (path.equals("compress")) {
+            Collections.addAll(cmd, "-ac", "1", "-b:a", form.get("kbps") + "k");
+        } else if (path.equals("cut")) {
+            Collections.addAll(cmd, "-af", "aselect='not(between(t," + form.get("start") + ","
+                    + form.get("end") + "))',asetpts=N/SR/TB");
+        } else if (path.equals("tone")) {
+            double r = Math.pow(2, Integer.parseInt(form.get("pitch")) / 12.0);
+            Collections.addAll(cmd, "-af", "aresample=44100,asetrate=" + Math.round(44100 * r)
+                    + ",aresample=44100,atempo=" + (1 / r) + ",bass=g=" + form.get("bass")
+                    + ",treble=g=" + form.get("treble"));
         } else if (path.equals("edit")) {
             String a = "volume=" + form.get("volume") + ",atempo=" + form.get("speed");
             String fade = form.get("fade_in");
@@ -127,7 +167,7 @@ public class ProcessService extends Service {
                 ? new Notification.Builder(this, "jobs") : new Notification.Builder(this);
         PendingIntent open = PendingIntent.getActivity(this, 0,
                 new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        return b.setContentTitle("AudioLab").setContentText(text)
+        return b.setContentTitle("Audio Lab").setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentIntent(open).setOngoing(ongoing).build();
     }
