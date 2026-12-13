@@ -1,9 +1,0 @@
-services:
-  - type: web
-    name: audio-api
-    runtime: docker
-    plan: free
-    healthCheckPath: /
-    envVars:
-      - key: API_KEY
-        generateValue: true
