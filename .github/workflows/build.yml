@@ -1,0 +1,54 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        id: ff
+        with:
+          path: jniLibs
+          key: ffmpeg-7.1.1-v1
+
+      # Keeps the same signing key, so new builds install over old ones
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Build FFmpeg
+        if: steps.ff.outputs.cache-hit != 'true'
+        run: |
+          set -eo pipefail
+          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC=$TC/aarch64-linux-android24-clang AR=$TC/llvm-ar RANLIB=$TC/llvm-ranlib
+          P=$PWD/out
+          curl -fL https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz | tar xz
+          (cd lame-3.100 && ./configure --host=aarch64-linux-android --prefix=$P \
+            --disable-shared --enable-static --disable-frontend && make -j4 install)
+          curl -fL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz | tar xJ
+          cd ffmpeg-7.1.1
+          ./configure --target-os=android --arch=aarch64 --enable-cross-compile \
+            --cc=$CC --ar=$AR --ranlib=$RANLIB --nm=$TC/llvm-nm --strip=$TC/llvm-strip \
+            --enable-static --disable-shared --enable-pic --disable-doc \
+            --disable-ffplay --disable-ffprobe --disable-debug --enable-libmp3lame \
+            --extra-cflags=-I$P/include \
+            --extra-ldflags="-L$P/lib -Wl,-z,max-page-size=16384" --extra-libs=-lm
+          make -j4
+          mkdir -p ../jniLibs/arm64-v8a
+          cp ffmpeg ../jniLibs/arm64-v8a/libffmpeg.so
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioLab
+          path: build/outputs/apk/debug/*.apk
