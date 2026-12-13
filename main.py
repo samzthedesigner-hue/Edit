@@ -1,21 +1,15 @@
-import os, secrets, shutil, subprocess, tempfile, threading
+import os, shutil, subprocess, tempfile, threading
 from typing import List
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 app = FastAPI(title="Audio API")
-API_KEY = os.getenv("API_KEY")  # read from Render
 MAX_MB = int(os.getenv("MAX_MB", "500"))
 LOCK = threading.Lock()  # one FFmpeg job at a time
 SAFE = "mp3,wav,mov,ogg,flac,aac,matroska,amr"
 FORMATS = {"mp3": "audio/mpeg", "wav": "audio/wav"}
-
-
-def auth(x_api_key: str = Header("")):
-    if not API_KEY or not secrets.compare_digest(x_api_key.encode(), API_KEY.encode()):
-        raise HTTPException(401, "Invalid API key")
 
 
 def save(upload: UploadFile, folder: str, name: str) -> str:
@@ -59,12 +53,12 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/convert", dependencies=[Depends(auth)])
+@app.post("/convert")
 def convert(file: UploadFile = File(...), format: str = Form("mp3")):
     return run([file], [], format)
 
 
-@app.post("/trim", dependencies=[Depends(auth)])
+@app.post("/trim")
 def trim(file: UploadFile = File(...), start: float = Form(0, ge=0),
          end: float = Form(..., gt=0), format: str = Form("mp3")):
     if end <= start:
@@ -72,7 +66,7 @@ def trim(file: UploadFile = File(...), start: float = Form(0, ge=0),
     return run([file], ["-ss", str(start), "-to", str(end)], format)
 
 
-@app.post("/merge", dependencies=[Depends(auth)])
+@app.post("/merge")
 def merge(files: List[UploadFile] = File(...), format: str = Form("mp3")):
     n = len(files)
     if not 2 <= n <= 5:
@@ -84,13 +78,13 @@ def merge(files: List[UploadFile] = File(...), format: str = Form("mp3")):
     return run(files, ["-filter_complex", graph, "-map", "[out]"], format)
 
 
-@app.post("/denoise", dependencies=[Depends(auth)])
+@app.post("/denoise")
 def denoise(file: UploadFile = File(...), strength: int = Form(12, ge=1, le=40),
             format: str = Form("mp3")):
     return run([file], ["-af", f"highpass=f=80,afftdn=nr={strength}:nf=-35"], format)
 
 
-@app.post("/edit", dependencies=[Depends(auth)])
+@app.post("/edit")
 def edit(file: UploadFile = File(...), volume: float = Form(1.0, ge=0, le=5),
          speed: float = Form(1.0, ge=0.5, le=2), normalize: bool = Form(False),
          fade_in: float = Form(0, ge=0, le=30), format: str = Form("mp3")):
