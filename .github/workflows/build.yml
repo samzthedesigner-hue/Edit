@@ -1,5 +1,7 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,7 +14,6 @@ jobs:
           path: jniLibs
           key: ffmpeg-7.1.1-v1
 
-      # Keeps the same signing key, so new builds install over old ones
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
@@ -47,8 +48,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AudioLab
-          path: build/outputs/apk/debug/*.apk
+      - run: gradle assembleRelease
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v2.0.${{ github.run_number }} build/outputs/apk/release/*.apk \
+            --title "Audio Lab 2.0.${{ github.run_number }}" \
+            --notes "For 64-bit Android 7+. Uses FFmpeg (ffmpeg.org) and LAME (lame.sourceforge.io), LGPL."
